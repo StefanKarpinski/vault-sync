@@ -16,6 +16,7 @@ import (
 
 	mcpauth "github.com/alexjbarnes/mcp-auth"
 	"github.com/alexjbarnes/vault-sync/internal/config"
+	"github.com/alexjbarnes/vault-sync/internal/locking"
 	"github.com/alexjbarnes/vault-sync/internal/logging"
 	"github.com/alexjbarnes/vault-sync/internal/mcpserver"
 	"github.com/alexjbarnes/vault-sync/internal/obsidian"
@@ -101,21 +102,76 @@ func run() error {
 		defer appState.Close()
 	}
 
+	locker, err := buildLocker(cfg, logger)
+	if err != nil {
+		return fmt.Errorf("configuring advisory locking: %w", err)
+	}
+
 	g, gctx := errgroup.WithContext(ctx)
 
 	if cfg.EnableSync {
 		g.Go(func() error {
-			return runSync(gctx, cfg, logger, syncSetup)
+			return runSync(gctx, cfg, logger, syncSetup, locker)
 		})
 	}
 
 	if cfg.EnableMCP {
 		g.Go(func() error {
-			return runMCP(gctx, cfg, logger, appState)
+			return runMCP(gctx, cfg, logger, appState, locker)
 		})
 	}
 
 	return g.Wait()
+}
+
+// buildLocker constructs the advisory Locker from config. Returns
+// locking.Noop() when neither VAULT_SYNC_LOCK_FILE nor VAULT_SYNC_LOCK
+// is set. Probes the underlying filesystem so vault-sync fails fast
+// when flock is not supported (e.g. some network filesystems) instead
+// of silently no-opping a feature the operator explicitly opted into.
+func buildLocker(cfg *config.Config, logger *slog.Logger) (locking.Locker, error) {
+	switch {
+	case cfg.LockFile != "":
+		l, err := locking.NewFile(cfg.LockFile, locking.ModeFile)
+		if err != nil {
+			return nil, err
+		}
+
+		if err := l.Probe(); err != nil {
+			return nil, err
+		}
+
+		logger.Info("advisory locking enabled",
+			slog.String("mode", "file"),
+			slog.String("path", cfg.LockFile),
+		)
+
+		return l, nil
+
+	case cfg.Lock:
+		if cfg.SyncDir == "" {
+			return nil, fmt.Errorf("VAULT_SYNC_LOCK requires a resolved sync directory")
+		}
+
+		l, err := locking.NewFile(cfg.SyncDir, locking.ModeDir)
+		if err != nil {
+			return nil, err
+		}
+
+		if err := l.Probe(); err != nil {
+			return nil, err
+		}
+
+		logger.Info("advisory locking enabled",
+			slog.String("mode", "directory"),
+			slog.String("path", cfg.SyncDir),
+		)
+
+		return l, nil
+
+	default:
+		return locking.Noop(), nil
+	}
 }
 
 // syncSetupResult holds state from the pre-sync setup phase. This is
@@ -250,7 +306,7 @@ func setupSync(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*s
 }
 
 // runSync starts the Obsidian sync daemon using a pre-computed setup result.
-func runSync(ctx context.Context, cfg *config.Config, logger *slog.Logger, setup *syncSetupResult) error {
+func runSync(ctx context.Context, cfg *config.Config, logger *slog.Logger, setup *syncSetupResult, locker locking.Locker) error {
 	v := setup.vault
 	appState := setup.appState
 
@@ -264,7 +320,7 @@ func runSync(ctx context.Context, cfg *config.Config, logger *slog.Logger, setup
 		slog.Bool("initial", vs.Initial),
 	)
 
-	vaultFS, err := obsidian.NewVault(cfg.SyncDir)
+	vaultFS, err := obsidian.NewVault(cfg.SyncDir, locker)
 	if err != nil {
 		return fmt.Errorf("creating vault directory: %w", err)
 	}
@@ -360,7 +416,7 @@ func runSync(ctx context.Context, cfg *config.Config, logger *slog.Logger, setup
 
 // runMCP starts the MCP HTTP server. When appState is non-nil, OAuth
 // tokens and client registrations are persisted across restarts.
-func runMCP(ctx context.Context, cfg *config.Config, logger *slog.Logger, appState *state.State) error {
+func runMCP(ctx context.Context, cfg *config.Config, logger *slog.Logger, appState *state.State, locker locking.Locker) error {
 	users, err := cfg.ParseMCPUsers()
 	if err != nil {
 		return fmt.Errorf("parsing MCP auth users: %w", err)
@@ -380,7 +436,7 @@ func runMCP(ctx context.Context, cfg *config.Config, logger *slog.Logger, appSta
 
 	mcpLogger.Info("opening vault", slog.String("path", cfg.SyncDir))
 
-	v, err := vault.New(cfg.SyncDir)
+	v, err := vault.New(cfg.SyncDir, locker)
 	if err != nil {
 		return fmt.Errorf("opening vault: %w", err)
 	}

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Advisory `flock(2)` coordination with external writers via `VAULT_SYNC_LOCK_FILE` (path to a sentinel file) or `VAULT_SYNC_LOCK=true` (uses the vault directory itself, unix only). Disabled by default. Fixes the autostash class of bugs where a `git rebase --autostash` against the vault would race with vault-sync's fsnotify watcher and propagate transient deletes to the sync server. See `docs/design-decisions.md`.
+- Watcher reconciles fsnotify events against the post-debounce filesystem state rather than trusting the events themselves. Removes are no longer propagated immediately; they go through the same 300ms debounce as writes and are stat-confirmed before being pushed.
+
 ## v1.3.0
 
 ### Changed

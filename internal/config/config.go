@@ -13,6 +13,19 @@ import (
 	"github.com/joho/godotenv"
 )
 
+// lockTrueValues lists the case-insensitive strings that enable
+// VAULT_SYNC_LOCK. The feature spec requires accepting all of these.
+var lockTrueValues = map[string]struct{}{
+	"true": {}, "t": {}, "yes": {}, "y": {}, "1": {},
+}
+
+// lockFalseValues lists the case-insensitive strings that explicitly
+// disable VAULT_SYNC_LOCK. Anything outside lockTrueValues∪lockFalseValues
+// is rejected so operators don't get a silent false from a typo.
+var lockFalseValues = map[string]struct{}{
+	"false": {}, "f": {}, "no": {}, "n": {}, "0": {}, "": {},
+}
+
 // Config holds all environment-based configuration for vault-sync.
 type Config struct {
 	// Service flags. At least one must be true.
@@ -48,6 +61,21 @@ type Config struct {
 	SyncCorePluginSettings bool `env:"SYNC_CORE_PLUGIN_SETTINGS" envDefault:"false"`
 	SyncCommunityPlugins   bool `env:"SYNC_COMMUNITY_PLUGINS" envDefault:"false"`
 	SyncInstalledPlugins   bool `env:"SYNC_INSTALLED_PLUGINS" envDefault:"false"`
+
+	// LockFile is the path to an advisory lock file. When set,
+	// vault-sync acquires shared/exclusive flock(2) locks around every
+	// disk read/write of vault content so external writers can pause it
+	// for the duration of a critical section. Mutually exclusive with
+	// Lock.
+	LockFile string `env:"VAULT_SYNC_LOCK_FILE"`
+
+	// Lock, when true, makes vault-sync use the vault directory itself
+	// as the advisory lock target. Requires directory locking support
+	// (Linux/macOS/BSD); rejected on Windows. Mutually exclusive with
+	// LockFile. Parsed manually from VAULT_SYNC_LOCK because the spec
+	// accepts true/t/yes/y/1 case-insensitively, which strconv.ParseBool
+	// does not cover.
+	Lock bool `env:"-"`
 
 	// Environment controls log format
 	Environment string `env:"ENVIRONMENT" envDefault:"development"`
@@ -92,6 +120,13 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("parsing config: %w", err)
 	}
 
+	lock, err := parseLockEnv(os.Getenv("VAULT_SYNC_LOCK"))
+	if err != nil {
+		return nil, fmt.Errorf("parsing VAULT_SYNC_LOCK: %w", err)
+	}
+
+	cfg.Lock = lock
+
 	if cfg.DeviceName == "" {
 		hostname, err := os.Hostname()
 		if err != nil || hostname == "" {
@@ -123,9 +158,33 @@ func Load() (*Config, error) {
 	return cfg, nil
 }
 
+// parseLockEnv decodes VAULT_SYNC_LOCK using a case-insensitive
+// comparison against the accepted truthy/falsy values.
+func parseLockEnv(raw string) (bool, error) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+
+	if _, ok := lockTrueValues[v]; ok {
+		return true, nil
+	}
+
+	if _, ok := lockFalseValues[v]; ok {
+		return false, nil
+	}
+
+	return false, fmt.Errorf("invalid value %q (expected true/t/yes/y/1 or false/f/no/n/0)", raw)
+}
+
 func (c *Config) validate() error {
 	if !c.EnableSync && !c.EnableMCP {
 		return fmt.Errorf("at least one of ENABLE_SYNC or ENABLE_MCP must be true")
+	}
+
+	if c.LockFile != "" && c.Lock {
+		return fmt.Errorf("VAULT_SYNC_LOCK_FILE and VAULT_SYNC_LOCK are mutually exclusive")
+	}
+
+	if c.Lock && runtime.GOOS == "windows" {
+		return fmt.Errorf("VAULT_SYNC_LOCK is not supported on Windows; use VAULT_SYNC_LOCK_FILE instead")
 	}
 
 	// SyncDir is required when MCP is enabled without sync, because there

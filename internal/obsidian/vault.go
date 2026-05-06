@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/alexjbarnes/vault-sync/internal/locking"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -34,15 +35,22 @@ var (
 // All writes are serialized by an exclusive lock. Reads take a shared lock
 // to prevent reading partial writes. SyncClient, Watcher, API, and MCP
 // all go through this type for file access.
+//
+// A locking.Locker provides cross-process advisory locks: when configured,
+// every read takes a shared OS-level lock and every write takes an
+// exclusive one, so external writers can pause vault-sync mid-operation.
+// When the feature is disabled the locker is locking.Noop() and adds no
+// overhead.
 type Vault struct {
-	dir string
-	mu  sync.RWMutex
+	dir    string
+	mu     sync.RWMutex
+	locker locking.Locker
 }
 
 // NewVault creates a Vault rooted at the given directory, creating it if
 // it does not exist. The directory must be an absolute path (resolved at
-// config load time).
-func NewVault(dir string) (*Vault, error) {
+// config load time). If locker is nil it defaults to locking.Noop().
+func NewVault(dir string, locker locking.Locker) (*Vault, error) {
 	if dir == "" {
 		return nil, fmt.Errorf("vault directory must not be empty")
 	}
@@ -58,7 +66,17 @@ func NewVault(dir string) (*Vault, error) {
 		return nil, fmt.Errorf("resolving vault symlinks: %w", err)
 	}
 
-	return &Vault{dir: real}, nil
+	if locker == nil {
+		locker = locking.Noop()
+	}
+
+	return &Vault{dir: real, locker: locker}, nil
+}
+
+// Locker returns the advisory locker used by this Vault. Exposed so the
+// watcher can take its own try-lock without going through a Vault method.
+func (v *Vault) Locker() locking.Locker {
+	return v.locker
 }
 
 // Dir returns the root directory of the vault.
@@ -76,6 +94,12 @@ func (v *Vault) ReadFile(relPath string) ([]byte, error) {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
 
+	release, err := v.locker.RLock()
+	if err != nil {
+		return nil, fmt.Errorf("acquiring shared lock: %w", err)
+	}
+	defer release()
+
 	return os.ReadFile(absPath) //nolint:gosec // G304: absPath validated by Vault.resolve
 }
 
@@ -91,6 +115,12 @@ func (v *Vault) WriteFile(relPath string, data []byte, mtime time.Time) error {
 
 	v.mu.Lock()
 	defer v.mu.Unlock()
+
+	release, err := v.locker.Lock()
+	if err != nil {
+		return fmt.Errorf("acquiring exclusive lock: %w", err)
+	}
+	defer release()
 
 	dir := filepath.Dir(absPath)
 	if err := os.MkdirAll(dir, vaultDirPerm); err != nil {
@@ -122,6 +152,12 @@ func (v *Vault) DeleteFile(relPath string) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
+	release, err := v.locker.Lock()
+	if err != nil {
+		return fmt.Errorf("acquiring exclusive lock: %w", err)
+	}
+	defer release()
+
 	err = os.Remove(absPath)
 	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("removing %s: %w", relPath, err)
@@ -141,6 +177,12 @@ func (v *Vault) DeleteDir(relPath string) error {
 
 	v.mu.Lock()
 	defer v.mu.Unlock()
+
+	release, err := v.locker.Lock()
+	if err != nil {
+		return fmt.Errorf("acquiring exclusive lock: %w", err)
+	}
+	defer release()
 
 	err = os.RemoveAll(absPath)
 	if err != nil && !os.IsNotExist(err) {
@@ -163,6 +205,12 @@ func (v *Vault) DeleteEmptyDir(relPath string) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
+	release, err := v.locker.Lock()
+	if err != nil {
+		return fmt.Errorf("acquiring exclusive lock: %w", err)
+	}
+	defer release()
+
 	// os.Remove fails on non-empty directories, which is exactly
 	// the behavior we want.
 	err = os.Remove(absPath)
@@ -183,6 +231,12 @@ func (v *Vault) MkdirAll(relPath string) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
+	release, err := v.locker.Lock()
+	if err != nil {
+		return fmt.Errorf("acquiring exclusive lock: %w", err)
+	}
+	defer release()
+
 	return os.MkdirAll(absPath, vaultDirPerm)
 }
 
@@ -201,6 +255,12 @@ func (v *Vault) Rename(oldRel, newRel string) error {
 
 	v.mu.Lock()
 	defer v.mu.Unlock()
+
+	release, err := v.locker.Lock()
+	if err != nil {
+		return fmt.Errorf("acquiring exclusive lock: %w", err)
+	}
+	defer release()
 
 	// Ensure parent directory of destination exists.
 	if err := os.MkdirAll(filepath.Dir(newAbs), vaultDirPerm); err != nil {
@@ -221,6 +281,12 @@ func (v *Vault) Stat(relPath string) (os.FileInfo, error) {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
 
+	release, err := v.locker.RLock()
+	if err != nil {
+		return nil, fmt.Errorf("acquiring shared lock: %w", err)
+	}
+	defer release()
+
 	return os.Stat(absPath)
 }
 
@@ -238,6 +304,12 @@ func (v *Vault) StatAndWriteFile(relPath string, data []byte, mtime time.Time, p
 
 	v.mu.Lock()
 	defer v.mu.Unlock()
+
+	release, err := v.locker.Lock()
+	if err != nil {
+		return fmt.Errorf("acquiring exclusive lock: %w", err)
+	}
+	defer release()
 
 	if prePullInfo != nil {
 		info, err := os.Stat(absPath)

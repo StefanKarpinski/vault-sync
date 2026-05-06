@@ -79,7 +79,7 @@ func newHarness(t *testing.T) *harness {
 		0o644,
 	))
 
-	v, err := vault.New(dir)
+	v, err := vault.New(dir, nil)
 	require.NoError(t, err)
 
 	logger := slog.New(slog.DiscardHandler)

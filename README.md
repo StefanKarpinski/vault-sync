@@ -87,6 +87,17 @@ These control which `.obsidian/` files are synced. All default to `false`.
 
 `SYNC_MAIN_SETTINGS`, `SYNC_APPEARANCE`, `SYNC_THEMES_SNIPPETS`, `SYNC_HOTKEYS`, `SYNC_ACTIVE_CORE_PLUGINS`, `SYNC_CORE_PLUGIN_SETTINGS`, `SYNC_COMMUNITY_PLUGINS`, `SYNC_INSTALLED_PLUGINS`
 
+### Advisory locking
+
+Off by default. When set, vault-sync acquires shared/exclusive `flock(2)` locks around every disk read/write of vault content so external writers (e.g. a `git rebase` from a Claude Code Stop hook) can pause vault-sync for the duration of a critical section. Choose one of:
+
+| Variable | Description |
+|---|---|
+| `VAULT_SYNC_LOCK_FILE` | Path to a sentinel lock file. Created if missing. External writers use `flock --exclusive <path> -- <command>` to coordinate. |
+| `VAULT_SYNC_LOCK` | When set to `true`/`t`/`yes`/`y`/`1` (case-insensitive), the vault directory itself is the lock target. Unsupported on Windows. |
+
+See [docs/design-decisions.md](docs/design-decisions.md#advisory-locking) for the lock discipline and rationale.
+
 ## Development
 
 Requires Go 1.25+ and [just](https://github.com/casey/just).

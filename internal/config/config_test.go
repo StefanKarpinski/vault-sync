@@ -29,6 +29,8 @@ func clearConfigEnv(t *testing.T) {
 		"MCP_API_KEYS",
 		"MCP_LOG_LEVEL",
 		"DEVICE_NAME",
+		"VAULT_SYNC_LOCK_FILE",
+		"VAULT_SYNC_LOCK",
 	} {
 		t.Setenv(key, "")
 		os.Unsetenv(key)
@@ -593,4 +595,76 @@ func hexString(n int) string {
 
 func TestAPIKeyPrefix(t *testing.T) {
 	assert.Equal(t, "vs_", APIKeyPrefix())
+}
+
+// --- Lock configuration ---
+
+func TestLoad_LockUnsetByDefault(t *testing.T) {
+	clearConfigEnv(t)
+	setSyncEnv(t, t.TempDir())
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	assert.Empty(t, cfg.LockFile)
+	assert.False(t, cfg.Lock)
+}
+
+func TestLoad_LockFileSet(t *testing.T) {
+	clearConfigEnv(t)
+	setSyncEnv(t, t.TempDir())
+	t.Setenv("VAULT_SYNC_LOCK_FILE", "/tmp/lockfile")
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	assert.Equal(t, "/tmp/lockfile", cfg.LockFile)
+	assert.False(t, cfg.Lock)
+}
+
+func TestLoad_LockTrueValues(t *testing.T) {
+	for _, v := range []string{"true", "True", "TRUE", "t", "T", "yes", "YES", "y", "Y", "1"} {
+		t.Run(v, func(t *testing.T) {
+			clearConfigEnv(t)
+			setSyncEnv(t, t.TempDir())
+			t.Setenv("VAULT_SYNC_LOCK", v)
+
+			cfg, err := Load()
+			require.NoError(t, err)
+			assert.True(t, cfg.Lock, "value %q should enable Lock", v)
+		})
+	}
+}
+
+func TestLoad_LockFalseValues(t *testing.T) {
+	for _, v := range []string{"false", "False", "FALSE", "f", "no", "n", "0", ""} {
+		t.Run("v="+v, func(t *testing.T) {
+			clearConfigEnv(t)
+			setSyncEnv(t, t.TempDir())
+			t.Setenv("VAULT_SYNC_LOCK", v)
+
+			cfg, err := Load()
+			require.NoError(t, err)
+			assert.False(t, cfg.Lock, "value %q should disable Lock", v)
+		})
+	}
+}
+
+func TestLoad_LockInvalidValueRejected(t *testing.T) {
+	clearConfigEnv(t)
+	setSyncEnv(t, t.TempDir())
+	t.Setenv("VAULT_SYNC_LOCK", "maybe")
+
+	_, err := Load()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "VAULT_SYNC_LOCK")
+}
+
+func TestLoad_LockFileAndLockMutuallyExclusive(t *testing.T) {
+	clearConfigEnv(t)
+	setSyncEnv(t, t.TempDir())
+	t.Setenv("VAULT_SYNC_LOCK_FILE", "/tmp/lockfile")
+	t.Setenv("VAULT_SYNC_LOCK", "true")
+
+	_, err := Load()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "mutually exclusive")
 }

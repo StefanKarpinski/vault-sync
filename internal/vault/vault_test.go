@@ -33,7 +33,7 @@ func testVault(t *testing.T) *Vault {
 		require.NoError(t, os.WriteFile(abs, []byte(content), 0o644))
 	}
 
-	v, err := New(dir)
+	v, err := New(dir, nil)
 	require.NoError(t, err)
 
 	return v
@@ -43,20 +43,20 @@ func testVault(t *testing.T) *Vault {
 
 func TestNew_ValidDir(t *testing.T) {
 	dir := t.TempDir()
-	v, err := New(dir)
+	v, err := New(dir, nil)
 	require.NoError(t, err)
 	assert.Equal(t, dir, v.Root())
 }
 
 func TestNew_NonexistentDir(t *testing.T) {
-	_, err := New("/nonexistent/path/vault")
+	_, err := New("/nonexistent/path/vault", nil)
 	require.Error(t, err)
 }
 
 func TestNew_FileNotDir(t *testing.T) {
 	f := filepath.Join(t.TempDir(), "file.txt")
 	require.NoError(t, os.WriteFile(f, []byte("x"), 0o644))
-	_, err := New(f)
+	_, err := New(f, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not a directory")
 }
@@ -259,7 +259,7 @@ func TestRead_AutoTruncation(t *testing.T) {
 
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "big.md"), []byte(content), 0o644))
 
-	v, err := New(dir)
+	v, err := New(dir, nil)
 	require.NoError(t, err)
 
 	result, err := v.Read("big.md", 0, 0)
@@ -278,7 +278,7 @@ func TestRead_ExplicitLimitNoTruncation(t *testing.T) {
 
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "big.md"), []byte(content), 0o644))
 
-	v, err := New(dir)
+	v, err := New(dir, nil)
 	require.NoError(t, err)
 
 	// With explicit limit, truncated should be false.

@@ -28,7 +28,7 @@ func securityVault(t *testing.T) *Vault {
 		require.NoError(t, os.WriteFile(abs, []byte(content), 0o644))
 	}
 
-	v, err := New(dir)
+	v, err := New(dir, nil)
 	require.NoError(t, err)
 
 	return v
@@ -138,7 +138,7 @@ func TestRead_SymlinkEscape(t *testing.T) {
 	symlinkPath := filepath.Join(dir, "notes/escape")
 	require.NoError(t, os.Symlink(outsideDir, symlinkPath))
 
-	v, err := New(dir)
+	v, err := New(dir, nil)
 	require.NoError(t, err)
 
 	// Attempt to read through the symlink.
@@ -161,7 +161,7 @@ func TestList_SymlinkEscape(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(outsideDir, "secret.txt"), []byte("secret"), 0o644))
 	require.NoError(t, os.Symlink(outsideDir, filepath.Join(dir, "escape")))
 
-	v, err := New(dir)
+	v, err := New(dir, nil)
 	require.NoError(t, err)
 
 	_, err = v.List("escape")
@@ -182,7 +182,7 @@ func TestWrite_SymlinkEscape(t *testing.T) {
 	outsideDir := t.TempDir()
 	require.NoError(t, os.Symlink(outsideDir, filepath.Join(dir, "escape")))
 
-	v, err := New(dir)
+	v, err := New(dir, nil)
 	require.NoError(t, err)
 
 	_, err = v.Write("escape/evil.txt", "malicious", false)
@@ -212,7 +212,7 @@ func TestEdit_SymlinkEscape(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "notes"), 0o755))
 	require.NoError(t, os.Symlink(outsideFile, filepath.Join(dir, "notes/linked.md")))
 
-	v, err := New(dir)
+	v, err := New(dir, nil)
 	require.NoError(t, err)
 
 	_, err = v.Edit("notes/linked.md", "original", "hacked")

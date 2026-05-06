@@ -38,7 +38,7 @@ func watchedVault(t *testing.T) *Vault {
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "notes"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "notes", "existing.md"), []byte("# Existing\n"), 0o644))
 
-	v, err := New(dir)
+	v, err := New(dir, nil)
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -204,7 +204,7 @@ func TestWatch_ObsidianDirIgnored(t *testing.T) {
 
 func TestShouldIgnore_Cases(t *testing.T) {
 	dir := t.TempDir()
-	v, err := New(dir)
+	v, err := New(dir, nil)
 	require.NoError(t, err)
 
 	tests := []struct {

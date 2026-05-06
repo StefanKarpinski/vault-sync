@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/alexjbarnes/vault-sync/internal/locking"
 )
 
 const (
@@ -49,15 +51,22 @@ func (e *Error) Error() string {
 }
 
 // Vault provides operations on a local Obsidian vault directory.
+//
+// A locking.Locker provides cross-process advisory locks: when configured,
+// every read takes a shared OS-level lock and every write takes an
+// exclusive one, so external writers can pause MCP I/O mid-operation.
+// When the feature is disabled the locker is locking.Noop().
 type Vault struct {
-	mu    sync.RWMutex
-	root  string
-	index *Index
+	mu     sync.RWMutex
+	root   string
+	index  *Index
+	locker locking.Locker
 }
 
 // New creates a new Vault rooted at the given directory.
-// It builds the initial file index.
-func New(root string) (*Vault, error) {
+// It builds the initial file index. If locker is nil it defaults to
+// locking.Noop().
+func New(root string, locker locking.Locker) (*Vault, error) {
 	if root == "" {
 		return nil, fmt.Errorf("vault path must not be empty")
 	}
@@ -83,9 +92,14 @@ func New(root string) (*Vault, error) {
 		return nil, fmt.Errorf("vault path is not a directory: %s", abs)
 	}
 
+	if locker == nil {
+		locker = locking.Noop()
+	}
+
 	v := &Vault{
-		root:  abs,
-		index: NewIndex(abs),
+		root:   abs,
+		index:  NewIndex(abs),
+		locker: locker,
 	}
 
 	if err := v.index.Build(); err != nil {
@@ -235,6 +249,12 @@ func (v *Vault) List(dirPath string) (*ListResult, error) {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
 
+	release, err := v.locker.RLock()
+	if err != nil {
+		return nil, fmt.Errorf("acquiring shared lock: %w", err)
+	}
+	defer release()
+
 	if dirPath == "" || dirPath == "/" {
 		dirPath = ""
 	}
@@ -359,6 +379,12 @@ func (v *Vault) Read(relPath string, offset, limit int) (*ReadResult, error) {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
 
+	release, err := v.locker.RLock()
+	if err != nil {
+		return nil, fmt.Errorf("acquiring shared lock: %w", err)
+	}
+	defer release()
+
 	if isProtectedPath(relPath) {
 		return nil, &Error{
 			Code:    ErrCodePathNotAllowed,
@@ -436,6 +462,12 @@ type WriteResult struct {
 func (v *Vault) Write(relPath string, content string, createDirs bool) (*WriteResult, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+
+	release, err := v.locker.Lock()
+	if err != nil {
+		return nil, fmt.Errorf("acquiring exclusive lock: %w", err)
+	}
+	defer release()
 
 	if err := validatePath(relPath); err != nil {
 		return nil, err
@@ -539,10 +571,17 @@ type EditResult struct {
 }
 
 // Edit performs a find-and-replace on an existing file. The old_text must
-// appear exactly once.
+// appear exactly once. Holds an exclusive lock spanning the read and write
+// (no shared-then-upgrade dance, per docs/design-decisions.md).
 func (v *Vault) Edit(relPath string, oldText string, newText string) (*EditResult, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+
+	release, err := v.locker.Lock()
+	if err != nil {
+		return nil, fmt.Errorf("acquiring exclusive lock: %w", err)
+	}
+	defer release()
 
 	abs, err := v.resolve(relPath)
 	if err != nil {
@@ -643,6 +682,12 @@ func (v *Vault) Delete(relPath string) (*DeleteResult, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
+	release, err := v.locker.Lock()
+	if err != nil {
+		return nil, fmt.Errorf("acquiring exclusive lock: %w", err)
+	}
+	defer release()
+
 	return v.deleteLocked(relPath)
 }
 
@@ -713,10 +758,23 @@ type DeleteBatchResult struct {
 
 // DeleteBatch removes multiple files from the vault. It uses best-effort
 // semantics: each file is attempted independently and failures are reported
-// per-item rather than aborting the whole batch.
+// per-item rather than aborting the whole batch. The advisory exclusive
+// lock is held for the whole batch since this is a single MCP request and
+// per-file flock would just add overhead within the already-held in-process
+// mutex.
 func (v *Vault) DeleteBatch(paths []string) *DeleteBatchResult {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+
+	release, err := v.locker.Lock()
+	if err != nil {
+		return &DeleteBatchResult{
+			Total:   len(paths),
+			Failed:  len(paths),
+			Results: lockFailureResults(paths, err),
+		}
+	}
+	defer release()
 
 	result := &DeleteBatchResult{
 		Total:   len(paths),
@@ -752,12 +810,32 @@ type MoveResult struct {
 	Moved       bool   `json:"moved"`
 }
 
+// lockFailureResults builds DeleteBatch results for the case where the
+// advisory lock could not be acquired. Each path is reported as failed
+// with the lock error so callers see a clear cause.
+func lockFailureResults(paths []string, err error) []DeleteBatchItem {
+	out := make([]DeleteBatchItem, 0, len(paths))
+	msg := fmt.Sprintf("acquiring exclusive lock: %v", err)
+
+	for _, p := range paths {
+		out = append(out, DeleteBatchItem{Path: p, Error: msg})
+	}
+
+	return out
+}
+
 // Move renames a file within the vault. It creates parent directories for the
 // destination if they do not exist. Both source and destination must be files
 // (not directories) and must not be in .obsidian/.
 func (v *Vault) Move(srcPath, dstPath string) (*MoveResult, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+
+	release, err := v.locker.Lock()
+	if err != nil {
+		return nil, fmt.Errorf("acquiring exclusive lock: %w", err)
+	}
+	defer release()
 
 	if err := validatePath(srcPath); err != nil {
 		return nil, err
@@ -847,10 +925,17 @@ type CopyResult struct {
 
 // Copy duplicates a file within the vault. It creates parent directories for
 // the destination if they do not exist. Both source and destination must be
-// files (not directories) and must not be in .obsidian/.
+// files (not directories) and must not be in .obsidian/. Holds an exclusive
+// lock spanning the source read and destination write.
 func (v *Vault) Copy(srcPath, dstPath string) (*CopyResult, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+
+	release, err := v.locker.Lock()
+	if err != nil {
+		return nil, fmt.Errorf("acquiring exclusive lock: %w", err)
+	}
+	defer release()
 
 	if err := validatePath(srcPath); err != nil {
 		return nil, err

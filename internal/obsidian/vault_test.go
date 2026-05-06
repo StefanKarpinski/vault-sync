@@ -13,7 +13,7 @@ import (
 func tempVault(t *testing.T) *Vault {
 	t.Helper()
 	dir := t.TempDir()
-	v, err := NewVault(dir)
+	v, err := NewVault(dir, nil)
 	require.NoError(t, err)
 
 	return v
@@ -23,7 +23,7 @@ func tempVault(t *testing.T) *Vault {
 
 func TestVault_Dir(t *testing.T) {
 	dir := t.TempDir()
-	v, err := NewVault(dir)
+	v, err := NewVault(dir, nil)
 	require.NoError(t, err)
 	assert.Equal(t, dir, v.Dir())
 }
@@ -518,7 +518,7 @@ func TestVault_MkdirAllIdempotent(t *testing.T) {
 
 func TestVault_ResolveJoinsCorrectly(t *testing.T) {
 	dir := t.TempDir()
-	v, err := NewVault(dir)
+	v, err := NewVault(dir, nil)
 	require.NoError(t, err)
 
 	err = v.WriteFile("sub/file.md", []byte("data"), time.Time{})

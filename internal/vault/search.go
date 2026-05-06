@@ -71,10 +71,21 @@ type SearchResult struct {
 // Search performs a case-insensitive full-text search across file names,
 // frontmatter tags, and file content. When ripgrep is available, content
 // search delegates to it for performance. Falls back to pure Go otherwise.
+//
+// Search is treated as a single read for advisory locking purposes — one
+// shared lock is held for the whole operation rather than one per file.
+// This both reduces overhead and lets the ripgrep subprocess scan vault
+// content within the lock window (ripgrep itself does not consult flock).
 func (v *Vault) Search(query string, maxResults int) (*SearchResult, error) {
 	if maxResults <= 0 {
 		maxResults = 20
 	}
+
+	release, err := v.locker.RLock()
+	if err != nil {
+		return nil, fmt.Errorf("acquiring shared lock: %w", err)
+	}
+	defer release()
 
 	files := v.index.AllFiles()
 	sort.Slice(files, func(i, j int) bool {

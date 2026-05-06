@@ -277,7 +277,7 @@ func TestSearch_GoFallback_SkipsBinaryFiles(t *testing.T) {
 	// Create a text file with the same term.
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "text.md"), []byte("has keyword here"), 0o644))
 
-	v, err := New(dir)
+	v, err := New(dir, nil)
 	require.NoError(t, err)
 
 	result, err := v.Search("keyword", 20)
@@ -320,7 +320,7 @@ func TestSearch_FilenameMatchTakesPrecedence(t *testing.T) {
 		0o644,
 	))
 
-	v, err := New(dir)
+	v, err := New(dir, nil)
 	require.NoError(t, err)
 
 	result, err := v.Search("report", 20)
@@ -349,7 +349,7 @@ func TestSearch_TagMatchNotDuplicatedByContent(t *testing.T) {
 	content := "---\ntags:\n  - cooking\n---\n# Recipe\n\nThis is about cooking pasta.\n"
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "pasta.md"), []byte(content), 0o644))
 
-	v, err := New(dir)
+	v, err := New(dir, nil)
 	require.NoError(t, err)
 
 	result, err := v.Search("cooking", 20)

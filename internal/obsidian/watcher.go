@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alexjbarnes/vault-sync/internal/locking"
 	"github.com/alexjbarnes/vault-sync/internal/state"
 	"github.com/fsnotify/fsnotify"
 )
@@ -131,13 +133,15 @@ func (w *Watcher) Watch(ctx context.Context) error {
 			}
 
 			if event.Has(fsnotify.Remove) || event.Has(fsnotify.Rename) {
-				// For rename, fsnotify fires Remove on the old path.
-				// The new path fires Create separately.
-				delete(pending, event.Name)
-				// Remove watch for deleted directories. On Linux inotify
-				// handles this automatically, but other platforms may leak.
+				// fsnotify Remove can fire mid-operation for transient
+				// states (git autostash, atomic-rename saves, backup
+				// restores). Don't propagate immediately — defer to the
+				// next tick so the post-debounce filesystem stat is
+				// ground truth. With advisory locking enabled, the tick
+				// also waits for any external exclusive lock holder to
+				// release before stat-ing. See docs/design-decisions.md.
+				pending[event.Name] = time.Now()
 				_ = watcher.Remove(event.Name)
-				w.handleDelete(ctx, event.Name)
 			}
 
 		case err, ok := <-watcher.Errors:
@@ -148,19 +152,71 @@ func (w *Watcher) Watch(ctx context.Context) error {
 			w.logger.Warn("watcher error", slog.String("error", err.Error()))
 
 		case <-ticker.C:
-			w.drainQueue(ctx)
-
-			now := time.Now()
-			for path, t := range pending {
-				if now.Sub(t) < 300*time.Millisecond {
-					continue
-				}
-
-				delete(pending, path)
-				w.handleWrite(ctx, path)
-			}
+			w.processPending(ctx, pending)
 		}
 	}
+}
+
+// processPending drains the debounce buffer once. It first attempts a
+// non-blocking shared lock acquire so the watcher's main goroutine
+// never stalls behind a long-held external exclusive lock. While the
+// shared lock is held, each ready entry is reconciled against the
+// post-lock filesystem state — events are treated as "files possibly
+// affected" hints, not as ground truth. This kills the autostash class
+// of bug where a transient delete event would otherwise propagate to
+// the sync server before the writer's restore lands.
+func (w *Watcher) processPending(ctx context.Context, pending map[string]time.Time) {
+	release, err := w.vault.Locker().TryRLock()
+	if err != nil {
+		if errors.Is(err, locking.ErrLocked) {
+			// External writer holds the exclusive lock. Defer all
+			// pending work to the next tick; no events are dropped.
+			return
+		}
+
+		w.logger.Warn("acquiring shared lock for watcher tick",
+			slog.String("error", err.Error()),
+		)
+
+		return
+	}
+	defer release()
+
+	w.drainQueue(ctx)
+
+	now := time.Now()
+
+	for path, t := range pending {
+		if now.Sub(t) < 300*time.Millisecond {
+			continue
+		}
+
+		delete(pending, path)
+		w.dispatchByCurrentState(ctx, path)
+	}
+}
+
+// dispatchByCurrentState stats the path and routes to handleWrite or
+// handleDelete based on whether the file currently exists. The buffered
+// fsnotify event is intentionally ignored; only the post-stat reality
+// matters.
+func (w *Watcher) dispatchByCurrentState(ctx context.Context, absPath string) {
+	if _, err := os.Lstat(absPath); err != nil {
+		if os.IsNotExist(err) {
+			w.handleDelete(ctx, absPath)
+
+			return
+		}
+
+		w.logger.Warn("stat for pending event",
+			slog.String("path", absPath),
+			slog.String("error", err.Error()),
+		)
+
+		return
+	}
+
+	w.handleWrite(ctx, absPath)
 }
 
 func (w *Watcher) handleWrite(ctx context.Context, absPath string) {

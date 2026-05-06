@@ -35,7 +35,7 @@ func testSetup(t *testing.T) (*mcp.ClientSession, *vault.Vault) {
 		require.NoError(t, os.WriteFile(abs, []byte(content), 0o644))
 	}
 
-	v, err := vault.New(dir)
+	v, err := vault.New(dir, nil)
 	require.NoError(t, err)
 
 	server := mcp.NewServer(
